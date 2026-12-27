@@ -30,6 +30,20 @@ jobs:
           save-cache: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace
 
+  site-build:
+    name: Astro site
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: test -s dist/index.html
+
   build:
     needs: [lint, test]
     runs-on: ubuntu-24.04
