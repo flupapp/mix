@@ -43,6 +43,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: test -s dist/index.html
+      - run: node --test tests/site-metadata.test.mjs
 
   build:
     needs: [lint, test]
