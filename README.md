@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Niller2005/flupmix/releases/latest"><b>Download</b></a> ·
+  <a href="https://github.com/flupapp/mix/releases/latest"><b>Download</b></a> ·
   <a href="#install">Install</a> ·
   <a href="#first-run">First run</a> ·
   <a href="CHANGELOG.md">Changelog</a>
@@ -58,7 +58,7 @@ strip blocks it.
 
 <img src="./assets/readme/section-install.svg" width="100%" alt="02 Install: prebuilt AppImage, tarball, or build from source">
 
-Every [release](https://github.com/Niller2005/flupmix/releases/latest) has an
+Every [release](https://github.com/flupapp/mix/releases/latest) has an
 AppImage and a tarball (x86_64 Linux), each with a `.sha256`.
 
 ```sh
