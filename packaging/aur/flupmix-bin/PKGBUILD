@@ -4,7 +4,7 @@ pkgver=0.6.0
 pkgrel=1
 pkgdesc='Voicemeeter-style audio mixer for PipeWire with a GPUI interface (prebuilt)'
 arch=('x86_64')
-url='https://github.com/Niller2005/flupmix'
+url='https://github.com/flupapp/mix'
 license=('MIT')
 depends=('pipewire' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'libxcb'
          'vulkan-icd-loader' 'fontconfig' 'freetype2' 'gcc-libs' 'glibc')
