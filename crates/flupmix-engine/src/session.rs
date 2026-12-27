@@ -1,7 +1,7 @@
 //! The engine thread: connects to PipeWire, mirrors the registry, and keeps
 //! the audio graph reconciled with the desired [`MixerState`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -151,7 +151,43 @@ fn run(shared: Arc<Shared>, commands: pw::channel::Receiver<Command>) {
 
     mainloop.run();
 
-    engine.borrow_mut().disconnect();
+    drop(timer);
+    drop(_commands);
+    let core = engine.borrow_mut().disconnect();
+    if let Some(core) = core {
+        let expected = Rc::new(Cell::new(None));
+        let finished = Rc::new(Cell::new(false));
+        let listener = core
+            .add_listener_local()
+            .done({
+                let expected = expected.clone();
+                let finished = finished.clone();
+                move |id, seq| {
+                    if id == pw::core::PW_ID_CORE && expected.get() == Some(seq) {
+                        finished.set(true);
+                    }
+                }
+            })
+            .error({
+                let finished = finished.clone();
+                move |id, _, res, _| {
+                    if id == pw::core::PW_ID_CORE && res == -EPIPE {
+                        finished.set(true);
+                    }
+                }
+            })
+            .register();
+        if let Ok(seq) = core.sync(0) {
+            expected.set(Some(seq));
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !finished.get() && Instant::now() < deadline {
+                mainloop.loop_().iterate(pw::loop_::Timeout::Finite(
+                    deadline.saturating_duration_since(Instant::now()),
+                ));
+            }
+        }
+        drop(listener);
+    }
 }
 
 fn tick(engine: &EngineRef) {
@@ -283,23 +319,18 @@ impl Engine {
     }
 
     /// Tears the connection down, giving applications back to the system default.
-    fn disconnect(&mut self) {
-        if let Some(conn) = self.conn.take() {
+    fn disconnect(&mut self) -> Option<CoreRc> {
+        let core = self.conn.take().and_then(|conn| {
             if let Some((meta, _)) = &conn.metadata {
                 for node in conn.moved.keys() {
                     meta.set_property(*node, "target.object", None, None);
                 }
             }
-            // Flush the queued requests before the connection goes away.
-            if !conn.lost {
-                conn.core.sync(0).ok();
-                self.mainloop
-                    .loop_()
-                    .iterate(pw::loop_::Timeout::Finite(Duration::from_millis(50)));
-            }
-        }
+            (!conn.lost).then(|| conn.core.clone())
+        });
         self.last_published = None;
         self.shared.publish(Snapshot::default());
+        core
     }
 
     fn request_reconcile(&mut self) {
