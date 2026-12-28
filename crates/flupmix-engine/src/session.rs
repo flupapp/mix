@@ -8,9 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flupmix_core::mix::Matrix;
-use flupmix_core::model::{bus_node_name, strip_node_name};
 use flupmix_core::shared::PortDir;
-use flupmix_core::{Command, EngineHandle, MixerState, Shared, Snapshot, StripSource};
+use flupmix_core::{Command, EngineHandle, MixerState, Shared, Snapshot};
 use pipewire as pw;
 use pw::context::ContextRc;
 use pw::core::CoreRc;
@@ -25,7 +24,7 @@ use pw::types::ObjectType;
 
 use crate::filter::MixerFilter;
 use crate::gains::Controls;
-use crate::mirror::{plan_links, plan_moves, Link, Mirror, Node, Port};
+use crate::mirror::{plan_links, plan_moves, virtual_nodes, Link, Mirror, Node, Port};
 
 /// `EPIPE`, the errno PipeWire reports when the daemon connection is gone.
 const EPIPE: i32 = 32;
@@ -73,11 +72,6 @@ pub fn spawn(initial: MixerState) -> RunningEngine {
     }
 }
 
-struct VirtualNode {
-    proxy: NodeProxy,
-    description: String,
-}
-
 struct OurLink {
     proxy: LinkProxy,
     created: Instant,
@@ -90,7 +84,8 @@ struct OurLink {
 struct Conn {
     _filter: MixerFilter,
     our_links: HashMap<(u32, u32), OurLink>,
-    nodes: HashMap<String, VirtualNode>,
+    /// Our virtual sinks and sources, by `node.name`.
+    nodes: HashMap<String, NodeProxy>,
     metadata: Option<(Metadata, pw::metadata::MetadataListener)>,
     _registry_listener: pw::registry::Listener,
     _core_listener: pw::core::Listener,
@@ -654,36 +649,24 @@ impl Engine {
     }
 }
 
+/// Creates and removes virtual nodes to match `state`. A renamed node is left
+/// alone: PipeWire cannot change `node.description` in place, and recreating
+/// the node would cut its audio and every cable on it.
 fn ensure_virtual_nodes(conn: &mut Conn, state: &MixerState) {
     // node.name -> (description, is_source)
-    let mut wanted: HashMap<String, (String, bool)> = HashMap::new();
-    for s in state
-        .strips
-        .iter()
-        .filter(|s| matches!(s.source, StripSource::Virtual))
-    {
-        wanted.insert(
-            strip_node_name(s.id),
-            (format!("flupmix {}", s.name), false),
-        );
-    }
-    for b in &state.buses {
-        wanted.insert(bus_node_name(b.id), (format!("flupmix {}", b.name), true));
-    }
+    let wanted: HashMap<String, (String, bool)> = virtual_nodes(state)
+        .map(|(name, description, is_source)| (name, (description, is_source)))
+        .collect();
 
     let stale: Vec<String> = conn
         .nodes
-        .iter()
-        .filter(|(name, node)| {
-            wanted
-                .get(*name)
-                .is_none_or(|(desc, _)| *desc != node.description)
-        })
-        .map(|(name, _)| name.clone())
+        .keys()
+        .filter(|name| !wanted.contains_key(*name))
+        .cloned()
         .collect();
     for name in stale {
         if let Some(node) = conn.nodes.remove(&name) {
-            let _ = conn.core.destroy_object(node.proxy);
+            let _ = conn.core.destroy_object(node);
         }
     }
 
@@ -710,7 +693,7 @@ fn ensure_virtual_nodes(conn: &mut Conn, state: &MixerState) {
         };
         match conn.core.create_object::<NodeProxy>("adapter", &props) {
             Ok(proxy) => {
-                conn.nodes.insert(name, VirtualNode { proxy, description });
+                conn.nodes.insert(name, proxy);
             }
             Err(err) => eprintln!("flupmix: could not create {name}: {err}"),
         }
@@ -721,6 +704,7 @@ fn ensure_virtual_nodes(conn: &mut Conn, state: &MixerState) {
 mod tests {
     use super::*;
     use flupmix_core::model::AppMatch;
+    use flupmix_core::StripSource;
 
     #[test]
     fn level_changes_do_not_require_graph_reconciliation() {
