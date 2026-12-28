@@ -44,6 +44,7 @@ jobs:
       - run: npm run build
       - run: node --test tests/site-fonts.test.mjs
       - run: test -s dist/index.html
+      - run: node --test tests/site-metadata.test.mjs
 
   build:
     runs-on: ubuntu-24.04
