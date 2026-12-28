@@ -204,9 +204,12 @@ fn handle_command(engine: &EngineRef, cmd: Command) {
     let mut e = engine.borrow_mut();
     match cmd {
         Command::SetState(state) => {
+            let graph_changed = graph_state_changed(&e.state, &state);
             e.controls.store(&Matrix::from_state(&state));
             e.state = *state;
-            e.request_reconcile();
+            if graph_changed {
+                e.request_reconcile();
+            }
         }
         Command::SetAppRouting(enabled) => {
             e.app_routing = enabled;
@@ -220,6 +223,29 @@ fn handle_command(engine: &EngineRef, cmd: Command) {
         }
         Command::Quit => e.mainloop.quit(),
     }
+}
+
+fn graph_state_changed(old: &MixerState, new: &MixerState) -> bool {
+    old.strips.len() != new.strips.len()
+        || old.buses.len() != new.buses.len()
+        || old.hw.name != new.hw.name
+        || old.hw.sink != new.hw.sink
+        || old.strips.iter().zip(&new.strips).any(|(a, b)| {
+            a.id != b.id
+                || a.slot != b.slot
+                || a.name != b.name
+                || a.source != b.source
+                || a.hw != b.hw
+                || a.buses != b.buses
+                || a.catch_all != b.catch_all
+                || a.apps != b.apps
+                || a.blocked != b.blocked
+        })
+        || old
+            .buses
+            .iter()
+            .zip(&new.buses)
+            .any(|(a, b)| a.id != b.id || a.slot != b.slot || a.name != b.name)
 }
 
 fn str_prop(props: Option<&DictRef>, key: &str) -> String {
@@ -687,6 +713,73 @@ fn ensure_virtual_nodes(conn: &mut Conn, state: &MixerState) {
                 conn.nodes.insert(name, VirtualNode { proxy, description });
             }
             Err(err) => eprintln!("flupmix: could not create {name}: {err}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flupmix_core::model::AppMatch;
+
+    #[test]
+    fn level_changes_do_not_require_graph_reconciliation() {
+        let old = MixerState::starter();
+        let mut new = old.clone();
+        let bus = new.buses[0].id;
+        new.strips[0].gain_db = -6.0;
+        new.strips[0].hw_db = -3.0;
+        new.strips[0].set_bus_send_db(bus, -9.0);
+        new.buses[0].gain_db = -2.0;
+        new.hw.gain_db = -4.0;
+        assert!(!graph_state_changed(&old, &new));
+        assert_ne!(Matrix::from_state(&old), Matrix::from_state(&new));
+
+        new.strips[0].mute = true;
+        new.strips[1].solo = true;
+        new.buses[0].mute = true;
+        new.hw.mute = true;
+        assert!(!graph_state_changed(&old, &new));
+    }
+
+    #[test]
+    fn routing_and_label_changes_require_graph_reconciliation() {
+        let old = MixerState::starter();
+        let mut variants = Vec::new();
+        let mut state = old.clone();
+        state.strips[0].source = StripSource::Device {
+            node_name: Some("microphone".into()),
+        };
+        variants.push(state);
+        let mut state = old.clone();
+        state.hw.sink = Some("headphones".into());
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[0].hw = !state.strips[0].hw;
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[0].buses.clear();
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[1].apps.push(AppMatch("player".into()));
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[1].blocked.push(AppMatch("player".into()));
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[1].catch_all = !state.strips[1].catch_all;
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[1].name.push('!');
+        variants.push(state);
+        let mut state = old.clone();
+        state.buses[0].name.push('!');
+        variants.push(state);
+        let mut state = old.clone();
+        state.remove_bus(state.buses[0].id);
+        variants.push(state);
+        for state in variants {
+            assert!(graph_state_changed(&old, &state));
         }
     }
 }
