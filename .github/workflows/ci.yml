@@ -46,7 +46,6 @@ jobs:
       - run: node --test tests/site-metadata.test.mjs
 
   build:
-    needs: [lint, test]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
