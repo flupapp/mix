@@ -2,7 +2,7 @@
 //! pure planning logic on top of it. No PipeWire calls live here, so all of it
 //! is unit-testable.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use flupmix_core::model::{bus_node_name, strip_node_name};
 use flupmix_core::rules::{resolve_target, AppInfo};
@@ -72,6 +72,20 @@ pub fn mixer_out_port(dest: usize, ch: usize) -> String {
     format!("out_{dest}_{}", if ch == 0 { "FL" } else { "FR" })
 }
 
+/// The virtual nodes `state` calls for, as `(node.name, label, is_source)`.
+pub fn virtual_nodes(state: &MixerState) -> impl Iterator<Item = (String, String, bool)> + '_ {
+    let strips = state
+        .strips
+        .iter()
+        .filter(|s| matches!(s.source, StripSource::Virtual))
+        .map(|s| (strip_node_name(s.id), format!("flupmix {}", s.name), false));
+    let buses = state
+        .buses
+        .iter()
+        .map(|b| (bus_node_name(b.id), format!("flupmix {}", b.name), true));
+    strips.chain(buses)
+}
+
 fn channel_rank(channel: &str) -> u8 {
     match channel {
         "FL" | "MONO" => 0,
@@ -136,6 +150,11 @@ impl Mirror {
         sources.sort_by(|a, b| a.description.cmp(&b.description));
         sinks.sort_by(|a, b| a.description.cmp(&b.description));
         apps.sort_by_key(|a| a.info.name.to_lowercase());
+        // Our nodes keep the description they were created with, so their
+        // current labels come from the mixer.
+        let labels: HashMap<String, String> = virtual_nodes(state)
+            .map(|(name, label, _)| (name, label))
+            .collect();
         let graph = Graph {
             nodes: self
                 .nodes
@@ -143,7 +162,7 @@ impl Mirror {
                 .map(|n| GraphNode {
                     id: n.id,
                     name: n.name.clone(),
-                    description: n.label(),
+                    description: labels.get(&n.name).cloned().unwrap_or_else(|| n.label()),
                     media_class: n.media_class.clone(),
                     ours: n.ours(),
                 })
@@ -520,5 +539,16 @@ mod tests {
         assert_eq!(snap.sinks[0].node_name, "hw");
         assert!(snap.graph.nodes.iter().any(|n| n.ours));
         assert!(snap.connected);
+    }
+
+    #[test]
+    fn snapshot_labels_virtual_nodes_from_the_mixer() {
+        let (mut state, mut m) = fixture();
+        m.nodes.get_mut(&2).unwrap().description = "flupmix Game".into();
+        state.strips[0].name = "Chat".into();
+        let graph = m.snapshot(&state, true).graph;
+        let label = |id| graph.nodes.iter().find(|n| n.id == id).unwrap();
+        assert_eq!(label(2).description, "flupmix Chat");
+        assert_eq!(label(3).description, "hw");
     }
 }

@@ -7,6 +7,10 @@ section matching the pushed tag as the GitHub release notes.
 
 ## [Unreleased]
 
+### Fixed
+- Renaming a virtual strip or bus no longer recreates its PipeWire node, so playback continues and patchbay cables stay connected. Other applications' device lists show the new name after flupmix restarts.
+- Quitting while connected to PipeWire no longer crashes.
+
 ## [0.6.0] - 2026-12-07
 
 ### Changed
