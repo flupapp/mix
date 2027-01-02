@@ -7,6 +7,8 @@ section matching the pushed tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.6.2] - 2027-01-02
+
 ### Removed
 - The AUR packages (`flupmix` and `flupmix-bin`) are no longer published or maintained by this project. Install from the release tarball or AppImage instead.
 
@@ -141,7 +143,8 @@ First release.
 - TOML persistence in `~/.config/flupmix/config.toml`, system tray (StatusNotifierItem) with keep-running on window close.
 - Desktop entry, icon and `install.sh` for per-user installation.
 
-[Unreleased]: https://github.com/flupapp/mix/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/flupapp/mix/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/flupapp/mix/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/flupapp/mix/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/flupapp/mix/compare/v0.5.8...v0.6.0
 [0.5.9]: https://github.com/flupapp/mix/compare/v0.5.8...v0.5.9
