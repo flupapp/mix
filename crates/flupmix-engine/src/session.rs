@@ -1,16 +1,15 @@
 //! The engine thread: connects to PipeWire, mirrors the registry, and keeps
 //! the audio graph reconciled with the desired [`MixerState`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flupmix_core::mix::Matrix;
-use flupmix_core::model::{bus_node_name, strip_node_name};
 use flupmix_core::shared::PortDir;
-use flupmix_core::{Command, EngineHandle, MixerState, Shared, Snapshot, StripSource};
+use flupmix_core::{Command, EngineHandle, MixerState, Shared, Snapshot};
 use pipewire as pw;
 use pw::context::ContextRc;
 use pw::core::CoreRc;
@@ -25,7 +24,7 @@ use pw::types::ObjectType;
 
 use crate::filter::MixerFilter;
 use crate::gains::Controls;
-use crate::mirror::{plan_links, plan_moves, Link, Mirror, Node, Port};
+use crate::mirror::{plan_links, plan_moves, virtual_nodes, Link, Mirror, Node, Port};
 
 /// `EPIPE`, the errno PipeWire reports when the daemon connection is gone.
 const EPIPE: i32 = 32;
@@ -73,11 +72,6 @@ pub fn spawn(initial: MixerState) -> RunningEngine {
     }
 }
 
-struct VirtualNode {
-    proxy: NodeProxy,
-    description: String,
-}
-
 struct OurLink {
     proxy: LinkProxy,
     created: Instant,
@@ -90,7 +84,8 @@ struct OurLink {
 struct Conn {
     _filter: MixerFilter,
     our_links: HashMap<(u32, u32), OurLink>,
-    nodes: HashMap<String, VirtualNode>,
+    /// Our virtual sinks and sources, by `node.name`.
+    nodes: HashMap<String, NodeProxy>,
     metadata: Option<(Metadata, pw::metadata::MetadataListener)>,
     _registry_listener: pw::registry::Listener,
     _core_listener: pw::core::Listener,
@@ -151,7 +146,43 @@ fn run(shared: Arc<Shared>, commands: pw::channel::Receiver<Command>) {
 
     mainloop.run();
 
-    engine.borrow_mut().disconnect();
+    drop(timer);
+    drop(_commands);
+    let core = engine.borrow_mut().disconnect();
+    if let Some(core) = core {
+        let expected = Rc::new(Cell::new(None));
+        let finished = Rc::new(Cell::new(false));
+        let listener = core
+            .add_listener_local()
+            .done({
+                let expected = expected.clone();
+                let finished = finished.clone();
+                move |id, seq| {
+                    if id == pw::core::PW_ID_CORE && expected.get() == Some(seq) {
+                        finished.set(true);
+                    }
+                }
+            })
+            .error({
+                let finished = finished.clone();
+                move |id, _, res, _| {
+                    if id == pw::core::PW_ID_CORE && res == -EPIPE {
+                        finished.set(true);
+                    }
+                }
+            })
+            .register();
+        if let Ok(seq) = core.sync(0) {
+            expected.set(Some(seq));
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !finished.get() && Instant::now() < deadline {
+                mainloop.loop_().iterate(pw::loop_::Timeout::Finite(
+                    deadline.saturating_duration_since(Instant::now()),
+                ));
+            }
+        }
+        drop(listener);
+    }
 }
 
 fn tick(engine: &EngineRef) {
@@ -168,9 +199,12 @@ fn handle_command(engine: &EngineRef, cmd: Command) {
     let mut e = engine.borrow_mut();
     match cmd {
         Command::SetState(state) => {
+            let graph_changed = graph_state_changed(&e.state, &state);
             e.controls.store(&Matrix::from_state(&state));
             e.state = *state;
-            e.request_reconcile();
+            if graph_changed {
+                e.request_reconcile();
+            }
         }
         Command::SetAppRouting(enabled) => {
             e.app_routing = enabled;
@@ -184,6 +218,29 @@ fn handle_command(engine: &EngineRef, cmd: Command) {
         }
         Command::Quit => e.mainloop.quit(),
     }
+}
+
+fn graph_state_changed(old: &MixerState, new: &MixerState) -> bool {
+    old.strips.len() != new.strips.len()
+        || old.buses.len() != new.buses.len()
+        || old.hw.name != new.hw.name
+        || old.hw.sink != new.hw.sink
+        || old.strips.iter().zip(&new.strips).any(|(a, b)| {
+            a.id != b.id
+                || a.slot != b.slot
+                || a.name != b.name
+                || a.source != b.source
+                || a.hw != b.hw
+                || a.buses != b.buses
+                || a.catch_all != b.catch_all
+                || a.apps != b.apps
+                || a.blocked != b.blocked
+        })
+        || old
+            .buses
+            .iter()
+            .zip(&new.buses)
+            .any(|(a, b)| a.id != b.id || a.slot != b.slot || a.name != b.name)
 }
 
 fn str_prop(props: Option<&DictRef>, key: &str) -> String {
@@ -283,23 +340,18 @@ impl Engine {
     }
 
     /// Tears the connection down, giving applications back to the system default.
-    fn disconnect(&mut self) {
-        if let Some(conn) = self.conn.take() {
+    fn disconnect(&mut self) -> Option<CoreRc> {
+        let core = self.conn.take().and_then(|conn| {
             if let Some((meta, _)) = &conn.metadata {
                 for node in conn.moved.keys() {
                     meta.set_property(*node, "target.object", None, None);
                 }
             }
-            // Flush the queued requests before the connection goes away.
-            if !conn.lost {
-                conn.core.sync(0).ok();
-                self.mainloop
-                    .loop_()
-                    .iterate(pw::loop_::Timeout::Finite(Duration::from_millis(50)));
-            }
-        }
+            (!conn.lost).then(|| conn.core.clone())
+        });
         self.last_published = None;
         self.shared.publish(Snapshot::default());
+        core
     }
 
     fn request_reconcile(&mut self) {
@@ -597,36 +649,24 @@ impl Engine {
     }
 }
 
+/// Creates and removes virtual nodes to match `state`. A renamed node is left
+/// alone: PipeWire cannot change `node.description` in place, and recreating
+/// the node would cut its audio and every cable on it.
 fn ensure_virtual_nodes(conn: &mut Conn, state: &MixerState) {
     // node.name -> (description, is_source)
-    let mut wanted: HashMap<String, (String, bool)> = HashMap::new();
-    for s in state
-        .strips
-        .iter()
-        .filter(|s| matches!(s.source, StripSource::Virtual))
-    {
-        wanted.insert(
-            strip_node_name(s.id),
-            (format!("flupmix {}", s.name), false),
-        );
-    }
-    for b in &state.buses {
-        wanted.insert(bus_node_name(b.id), (format!("flupmix {}", b.name), true));
-    }
+    let wanted: HashMap<String, (String, bool)> = virtual_nodes(state)
+        .map(|(name, description, is_source)| (name, (description, is_source)))
+        .collect();
 
     let stale: Vec<String> = conn
         .nodes
-        .iter()
-        .filter(|(name, node)| {
-            wanted
-                .get(*name)
-                .is_none_or(|(desc, _)| *desc != node.description)
-        })
-        .map(|(name, _)| name.clone())
+        .keys()
+        .filter(|name| !wanted.contains_key(*name))
+        .cloned()
         .collect();
     for name in stale {
         if let Some(node) = conn.nodes.remove(&name) {
-            let _ = conn.core.destroy_object(node.proxy);
+            let _ = conn.core.destroy_object(node);
         }
     }
 
@@ -653,9 +693,77 @@ fn ensure_virtual_nodes(conn: &mut Conn, state: &MixerState) {
         };
         match conn.core.create_object::<NodeProxy>("adapter", &props) {
             Ok(proxy) => {
-                conn.nodes.insert(name, VirtualNode { proxy, description });
+                conn.nodes.insert(name, proxy);
             }
             Err(err) => eprintln!("flupmix: could not create {name}: {err}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flupmix_core::model::AppMatch;
+    use flupmix_core::StripSource;
+
+    #[test]
+    fn level_changes_do_not_require_graph_reconciliation() {
+        let old = MixerState::starter();
+        let mut new = old.clone();
+        let bus = new.buses[0].id;
+        new.strips[0].gain_db = -6.0;
+        new.strips[0].hw_db = -3.0;
+        new.strips[0].set_bus_send_db(bus, -9.0);
+        new.buses[0].gain_db = -2.0;
+        new.hw.gain_db = -4.0;
+        assert!(!graph_state_changed(&old, &new));
+        assert_ne!(Matrix::from_state(&old), Matrix::from_state(&new));
+
+        new.strips[0].mute = true;
+        new.strips[1].solo = true;
+        new.buses[0].mute = true;
+        new.hw.mute = true;
+        assert!(!graph_state_changed(&old, &new));
+    }
+
+    #[test]
+    fn routing_and_label_changes_require_graph_reconciliation() {
+        let old = MixerState::starter();
+        let mut variants = Vec::new();
+        let mut state = old.clone();
+        state.strips[0].source = StripSource::Device {
+            node_name: Some("microphone".into()),
+        };
+        variants.push(state);
+        let mut state = old.clone();
+        state.hw.sink = Some("headphones".into());
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[0].hw = !state.strips[0].hw;
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[0].buses.clear();
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[1].apps.push(AppMatch("player".into()));
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[1].blocked.push(AppMatch("player".into()));
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[1].catch_all = !state.strips[1].catch_all;
+        variants.push(state);
+        let mut state = old.clone();
+        state.strips[1].name.push('!');
+        variants.push(state);
+        let mut state = old.clone();
+        state.buses[0].name.push('!');
+        variants.push(state);
+        let mut state = old.clone();
+        state.remove_bus(state.buses[0].id);
+        variants.push(state);
+        for state in variants {
+            assert!(graph_state_changed(&old, &state));
         }
     }
 }

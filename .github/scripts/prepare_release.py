@@ -23,7 +23,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("version")
     ap.add_argument("--date", default=datetime.date.today().isoformat())
-    ap.add_argument("--repo", default="Niller2005/flupmix")
+    ap.add_argument("--repo", default="flupapp/mix")
     ap.add_argument("--root", default=".")
     args = ap.parse_args()
     root = Path(args.root)
