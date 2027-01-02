@@ -7,6 +7,9 @@ section matching the pushed tag as the GitHub release notes.
 
 ## [Unreleased]
 
+### Removed
+- The AUR packages (`flupmix` and `flupmix-bin`) are no longer published or maintained by this project. Install from the release tarball or AppImage instead.
+
 ## [0.6.1] - 2027-01-02
 
 ### Added
