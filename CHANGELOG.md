@@ -7,6 +7,18 @@ section matching the pushed tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [0.6.1] - 2027-01-02
+
+### Added
+- A landing page for flupmix.
+
+### Changed
+- Adjusting gain no longer makes flupmix re-check the PipeWire graph.
+- The app's generated theme files now point to flup-ui, the new name of flup-brand; the interface looks the same.
+- The landing page serves compressed WOFF2 fonts and adds canonical URL and Twitter card metadata.
+- CI builds the site, runs the release build alongside the checks, and reuses cached Rust builds and system packages.
+- Repository links point to `flupapp/mix`, GitHub Agentic Workflows is set up, the contributor workflow rules in `AGENTS.md` are updated, and the AUR PKGBUILDs in the repository are at 0.6.0.
+
 ### Fixed
 - Renaming a virtual strip or bus no longer recreates its PipeWire node, so playback continues and patchbay cables stay connected. Other applications' device lists show the new name after flupmix restarts.
 - Quitting while connected to PipeWire no longer crashes.
@@ -126,7 +138,8 @@ First release.
 - TOML persistence in `~/.config/flupmix/config.toml`, system tray (StatusNotifierItem) with keep-running on window close.
 - Desktop entry, icon and `install.sh` for per-user installation.
 
-[Unreleased]: https://github.com/flupapp/mix/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/flupapp/mix/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/flupapp/mix/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/flupapp/mix/compare/v0.5.8...v0.6.0
 [0.5.9]: https://github.com/flupapp/mix/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/flupapp/mix/compare/v0.5.7...v0.5.8
